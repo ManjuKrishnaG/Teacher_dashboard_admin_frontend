@@ -1,0 +1,61 @@
+pipeline {
+    agent any
+    environment {
+        FRONTEND_DIR = '/home/ubuntu/TeacherDashboard_Admin_Frontend'
+    }
+    stages {
+        stage('Checkout Code') {
+            steps {
+                checkout scm
+            }
+        }
+        stage('Deploy Frontend to EC2') {
+            steps {
+                script {
+                    // Detect branch name
+                    def branch = env.BRANCH_NAME ?: env.GIT_BRANCH?.replaceFirst(/^origin\//, '')
+                    if (!branch || branch == "null") {
+                        branch = sh(script: "git rev-parse --abbrev-ref HEAD", returnStdout: true).trim()
+                    }
+                    echo "🔍 Detected branch: ${branch}"
+                    // Decide server and service name
+                    def targetServer = ""
+                    def serviceName = ""
+                    if (branch == "test-server") {
+                        targetServer = "ubuntu@13.234.3.213"      // Test server IP
+                        serviceName = "TeacherDashboard_Admin_Frontend"
+                    } else if (branch == "demo-server") {
+                        targetServer = "ubuntu@13.203.189.41"    // Demo server IP
+                        serviceName = "TeacherDashboard_Admin_Frontend"
+                    } else {
+                        error("❌ Unknown branch: ${branch}. Cannot determine target server.")
+                    }
+                    echo "🌐 Deploying branch '${branch}' to server ${targetServer} with PM2 service '${serviceName}'"
+                    // Copy files to server
+                    sh """
+                    scp -r ./* ${targetServer}:${FRONTEND_DIR}/
+                    """
+                    // SSH into server and deploy
+                    sh """
+                    ssh ${targetServer} << EOF
+                        cd ${FRONTEND_DIR}
+                        rm -rf node_modules package-lock.json
+                        npm install express@4 --legacy-peer-deps
+                        npm install --legacy-peer-deps
+                        npm run build
+                        pm2 restart ${serviceName} || pm2 start server.js --name "${serviceName}"
+EOF
+                    """
+                }
+            }
+        }
+    }
+    post {
+        success {
+            echo '✅ Frontend Deployed and Service Restarted Successfully!'
+        }
+        failure {
+            echo '❌ Frontend Deployment Failed. Please check logs for details.'
+        }
+    }
+}
